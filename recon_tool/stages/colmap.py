@@ -10,9 +10,9 @@ IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png"}
 
 STAGE_DIRS = {
     "deblur": "01_deblur",
+    "denoise": "02_denoise",
     "exposure": "03_exposure",
 }
-
 
 def wsl_path(path):
     """Convert a Windows path to a WSL path."""

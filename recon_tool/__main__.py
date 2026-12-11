@@ -5,30 +5,36 @@ from pathlib import Path
 
 from .stages.frames import run as extract_frames
 from .stages.deblur import run as deblur_frames
+from .stages.denoise import run as run_denoise
 from .stages.colmap import run as run_colmap
 from .stages.gsplat import run as run_gsplat
 
 
+# ---------------------------------------------------------
+# Project paths
+# ---------------------------------------------------------
+
 ROOT = Path(__file__).resolve().parent.parent
 MPRNET_ROOT = ROOT / "recon_tool" / "stages" / "deblur"
 
-DEBLUR_SCRIPT = (
-    MPRNET_ROOT / "benchmark_realblur_j_wiener.py"
-)
-MPRNET_WEIGHTS = (
-    ROOT / "weights" / "mprnet" / "model_deblurring.pth"
-)
+DEBLUR_SCRIPT = MPRNET_ROOT / "benchmark_realblur_j_wiener.py"
+MPRNET_WEIGHTS = ROOT / "weights" / "mprnet" / "model_deblurring.pth"
 
 
 def main():
     parser = argparse.ArgumentParser(
         description="Artifact-aware 3DGS reconstruction pipeline"
     )
+
     sub = parser.add_subparsers(
-        dest="command", required=True
+        dest="command",
+        required=True
     )
 
-    # Stage 1: FFmpeg
+    # -----------------------------------------------------
+    # Stage 1: FFmpeg extraction
+    # -----------------------------------------------------
+
     extract = sub.add_parser("extract")
     extract.add_argument("--video", type=Path, required=True)
     extract.add_argument("--name", required=True)
@@ -36,13 +42,16 @@ def main():
     extract.add_argument("--quality", type=int, default=2)
     extract.add_argument("--overwrite", action="store_true")
 
+    # -----------------------------------------------------
     # Stage 2: Deblurring
+    # -----------------------------------------------------
+
     deblur = sub.add_parser("deblur")
     deblur.add_argument("--name", required=True)
     deblur.add_argument(
         "--method",
         choices=["both", "mprnet", "wiener"],
-        default="both",
+        default="both"
     )
     deblur.add_argument("--passes", type=int, default=3)
     deblur.add_argument("--sharp-percentile", type=float, default=50)
@@ -55,61 +64,107 @@ def main():
     deblur.add_argument(
         "--backend-script",
         type=Path,
-        default=DEBLUR_SCRIPT,
+        default=DEBLUR_SCRIPT
     )
     deblur.add_argument(
         "--weights",
         type=Path,
-        default=MPRNET_WEIGHTS,
+        default=MPRNET_WEIGHTS
     )
 
-    # Stage 4: COLMAP
+    # -----------------------------------------------------
+    # Stage 3: Denoising
+    # -----------------------------------------------------
+
+    denoise = sub.add_parser("denoise")
+    denoise.add_argument("--name", required=True)
+    denoise.add_argument(
+        "--method",
+        choices=["both", "dncnn", "bilateral"],
+        default="both"
+    )
+    denoise.add_argument("--limit", type=int, default=0)
+    denoise.add_argument("--overwrite", action="store_true")
+
+    # Bilateral filtering parameters
+    denoise.add_argument("--noise", type=float, default=None)
+    denoise.add_argument("--sigma-s", type=float, default=None)
+    denoise.add_argument("--sigma-r", type=float, default=None)
+    denoise.add_argument("--passes", type=int, default=1)
+    denoise.add_argument(
+        "--precision",
+        type=int,
+        choices=[32, 64],
+        default=32
+    )
+
+    # DnCNN parameters
+    denoise.add_argument("--tile", type=int, default=384)
+    denoise.add_argument("--overlap", type=int, default=32)
+    denoise.add_argument(
+        "--device",
+        choices=["auto", "cuda", "cpu"],
+        default="auto"
+    )
+
+    # -----------------------------------------------------
+    # Stage 4: COLMAP reconstruction
+    # -----------------------------------------------------
+
     colmap = sub.add_parser("colmap")
     colmap.add_argument("--name", required=True)
     colmap.add_argument(
         "--branch",
         choices=["both", "ml", "traditional"],
-        default="both",
+        default="both"
     )
     colmap.add_argument(
         "--input-stage",
-        choices=["deblur", "exposure"],
-        default="exposure",
+        choices=["deblur", "denoise", "exposure"],
+        default="exposure"
     )
     colmap.add_argument(
         "--matcher",
         choices=["exhaustive", "sequential"],
-        default="exhaustive",
+        default="exhaustive"
     )
     colmap.add_argument("--use-gpu", action="store_true")
     colmap.add_argument("--overwrite", action="store_true")
 
+    # -----------------------------------------------------
     # Stage 5: 3D Gaussian Splatting
+    # -----------------------------------------------------
+
     gsplat = sub.add_parser("gsplat")
     gsplat.add_argument("--name", required=True)
     gsplat.add_argument(
         "--branch",
         choices=["both", "ml", "traditional"],
-        default="both",
+        default="both"
     )
     gsplat.add_argument("--steps", type=int, default=30000)
     gsplat.add_argument("--overwrite", action="store_true")
     gsplat.add_argument("--dry-run", action="store_true")
 
-    # Execute stage
+    # -----------------------------------------------------
+    # Execute selected stage
+    # -----------------------------------------------------
+
     args = parser.parse_args()
     run_dir = ROOT / "runs" / args.name
 
     if args.command == "extract":
+
         result = extract_frames(
             video_path=args.video,
             output_dir=run_dir / "00_frames" / "images",
             fps=args.fps,
             quality=args.quality,
-            overwrite=args.overwrite,
+            overwrite=args.overwrite
         )
 
     elif args.command == "deblur":
+
         result = deblur_frames(
             input_dir=run_dir / "00_frames" / "images",
             run_dir=run_dir,
@@ -123,26 +178,45 @@ def main():
             overlap=args.overlap,
             limit=args.limit,
             backend_script=args.backend_script,
-            weights=args.weights,
+            weights=args.weights
+        )
+
+    elif args.command == "denoise":
+
+        result = run_denoise(
+            run_dir=run_dir,
+            method=args.method,
+            limit=args.limit,
+            overwrite=args.overwrite,
+            noise=args.noise,
+            sigma_s=args.sigma_s,
+            sigma_r=args.sigma_r,
+            passes=args.passes,
+            precision=args.precision,
+            tile=args.tile,
+            overlap=args.overlap,
+            device=args.device
         )
 
     elif args.command == "colmap":
+
         result = run_colmap(
             run_dir=run_dir,
             branch=args.branch,
             input_stage=args.input_stage,
             matcher=args.matcher,
             use_gpu=args.use_gpu,
-            overwrite=args.overwrite,
+            overwrite=args.overwrite
         )
 
     elif args.command == "gsplat":
+
         result = run_gsplat(
             run_dir=run_dir,
             branch=args.branch,
             steps=args.steps,
             overwrite=args.overwrite,
-            dry_run=args.dry_run,
+            dry_run=args.dry_run
         )
 
     print(json.dumps(result, indent=2))
