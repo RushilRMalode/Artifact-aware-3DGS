@@ -1,0 +1,25 @@
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# Generated results and datasets
+runs/
+inputs/videos/
+inputs/heldout/
+
+# Model weights
+weights/
+*.pth
+*.pt
+*.ckpt
+
+# COLMAP / 3DGS outputs
+*.db
+checkpoints/
+outputs/
+
+# OS files
+.DS_Store
+Thumbs.db
