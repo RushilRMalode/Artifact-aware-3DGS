@@ -10,7 +10,7 @@ from .stages.gsplat import run as run_gsplat
 
 
 ROOT = Path(__file__).resolve().parent.parent
-MPRNET_ROOT = ROOT / "recon_tool" / "backends" / "mprnet"
+MPRNET_ROOT = ROOT / "recon_tool" / "stages" / "deblur"
 
 DEBLUR_SCRIPT = (
     MPRNET_ROOT / "benchmark_realblur_j_wiener.py"
