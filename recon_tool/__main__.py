@@ -6,6 +6,7 @@ from pathlib import Path
 from .stages.frames import run as extract_frames
 from .stages.deblur import run as deblur_frames
 from .stages.denoise import run as run_denoise
+from .stages.exposure import run as correct_exposure
 from .stages.colmap import run as run_colmap
 from .stages.gsplat import run as run_gsplat
 
@@ -19,6 +20,9 @@ MPRNET_ROOT = ROOT / "recon_tool" / "stages" / "deblur"
 
 DEBLUR_SCRIPT = MPRNET_ROOT / "benchmark_realblur_j_wiener.py"
 MPRNET_WEIGHTS = ROOT / "weights" / "mprnet" / "model_deblurring.pth"
+ZERO_DCE_WEIGHTS = (
+    ROOT / "recon_tool" / "stages" / "exposure" / "model" / "zero_dce_v3.pth"
+)
 
 
 def main():
@@ -108,7 +112,51 @@ def main():
     )
 
     # -----------------------------------------------------
-    # Stage 4: COLMAP reconstruction
+    # Stage 4: Exposure correction
+    # -----------------------------------------------------
+
+    exposure = sub.add_parser("exposure")
+    exposure.add_argument("--name", required=True)
+    exposure.add_argument(
+        "--branch",
+        choices=["both", "ml", "traditional"],
+        default="both"
+    )
+    exposure.add_argument(
+        "--input-stage",
+        choices=["auto", "denoise", "deblur"],
+        default="auto"
+    )
+    exposure.add_argument(
+        "--target",
+        choices=["auto", "median", "fixed", "reference"],
+        default="auto"
+    )
+    exposure.add_argument("--reference", type=Path, default=None)
+    exposure.add_argument("--fixed-mu", type=float, default=0.46)
+    exposure.add_argument(
+        "--weights",
+        type=Path,
+        default=ZERO_DCE_WEIGHTS
+    )
+
+    # Optional post-processing (off by default)
+    exposure.add_argument(
+        "--post-denoise",
+        type=int,
+        nargs=2,
+        default=[0, 0],
+        metavar=("H", "H_COLOR")
+    )
+    exposure.add_argument("--tone-match", action="store_true")
+    exposure.add_argument("--colour-strength", type=float, default=0.6)
+    exposure.add_argument("--exposure-scale", type=float, default=1.0)
+    exposure.add_argument("--brightness-iters", type=int, default=4)
+    exposure.add_argument("--limit", type=int, default=0)
+    exposure.add_argument("--overwrite", action="store_true")
+
+    # -----------------------------------------------------
+    # Stage 5: COLMAP reconstruction
     # -----------------------------------------------------
 
     colmap = sub.add_parser("colmap")
@@ -132,7 +180,7 @@ def main():
     colmap.add_argument("--overwrite", action="store_true")
 
     # -----------------------------------------------------
-    # Stage 5: 3D Gaussian Splatting
+    # Stage 6: 3D Gaussian Splatting
     # -----------------------------------------------------
 
     gsplat = sub.add_parser("gsplat")
@@ -196,6 +244,25 @@ def main():
             tile=args.tile,
             overlap=args.overlap,
             device=args.device
+        )
+
+    elif args.command == "exposure":
+
+        result = correct_exposure(
+            run_dir=run_dir,
+            branch=args.branch,
+            input_stage=args.input_stage,
+            target=args.target,
+            reference_dir=args.reference,
+            fixed_mu=args.fixed_mu,
+            weights=args.weights,
+            post_denoise=tuple(args.post_denoise),
+            tone_match=args.tone_match,
+            colour_strength=args.colour_strength,
+            exposure_scale=args.exposure_scale,
+            brightness_iters=args.brightness_iters,
+            limit=args.limit,
+            overwrite=args.overwrite
         )
 
     elif args.command == "colmap":

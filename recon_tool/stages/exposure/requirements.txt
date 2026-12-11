@@ -1,0 +1,5 @@
+numpy
+opencv-python
+scikit-image   # evaluate.py and notebooks
+torch          # ML branch (Zero-DCE); CUDA build recommended
+matplotlib     # notebooks only
