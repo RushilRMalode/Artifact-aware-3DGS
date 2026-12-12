@@ -1,0 +1,584 @@
+% ECE 253 final report -- ICASSP 2027 template (spconf.sty + IEEEbib.bst)
+% Items marked \todo{...} need a team member to confirm or fill in before submission.
+\documentclass{article}
+\usepackage{spconf,amsmath,amssymb,graphicx,booktabs,multirow,xcolor,tikz,hyperref}
+\usetikzlibrary{arrows.meta,positioning,fit,calc}
+\newcommand{\todo}[1]{\textcolor{red}{[TODO: #1]}}
+
+\title{ARTIFACT-AWARE IMAGE PREPROCESSING FOR SMARTPHONE 3D GAUSSIAN SPLATTING: MOTION BLUR, SENSOR NOISE, AND EXPOSURE VARIATION}
+\name{Anshuli C.\todo{full name}, \ Himanshu Borkar, \ Rushil R. Malode}
+\address{University of California San Diego\\Department of Electrical and Computer Engineering\\
+\small Code and data: \url{https://github.com/RushilRMalode/Artifact-aware-3DGS}}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+Handheld smartphone video is a cheap source of multi-view images for 3D reconstruction, but casual capture introduces
+image artifacts that hurt both camera-pose estimation and novel-view synthesis. We study three such artifacts: motion blur,
+sensor noise, and exposure variation between frames. For each we implement and compare one classical and one
+learning-based method: Wiener deconvolution with a cepstral motion estimate versus MPRNet for blur, an (optimised,
+separable) bilateral filter versus DnCNN for noise, and an improved adaptive gamma correction versus a Zero-DCE network
+that we retrained for multi-frame consistency. The methods are chained into two complete pipelines, a classical and a
+learning-based one, that run deblurring, denoising and exposure correction before COLMAP and 3D Gaussian Splatting (3DGS).
+On standard benchmarks the learned methods win consistently (e.g.\ DnCNN beats the tuned bilateral filter by
+2.1--3.8\,dB; our Zero-DCE beats adaptive gamma by 1.1\,dB on SICE with 40\% less flicker). On our own dim
+captures, where COLMAP registers as few as 2 of 142 frames, the learned cascade gives the better 3DGS result
+(PSNR 13.80 vs.\ 13.51\,dB, LPIPS 0.588 vs.\ 0.613), while the classical cascade stays competitive at a
+fraction of the cost.
+\end{abstract}
+
+\begin{keywords}
+3D Gaussian Splatting, motion deblurring, image denoising, exposure correction, structure from motion
+\end{keywords}
+
+% =====================================================================
+\section{Introduction}
+\label{sec:intro}
+
+Novel-view synthesis reconstructs a scene from photographs and renders it from viewpoints that were never captured.
+It underpins virtual property tours, cultural-heritage digitisation, e-commerce product capture, robotics and
+augmented reality. 3D Gaussian Splatting (3DGS)~\cite{kerbl2023} made this practical in real time: the scene is
+represented by millions of anisotropic Gaussians that are initialised from a Structure-from-Motion (SfM) point cloud
+and optimised by differentiable rasterisation against the input photographs. The broad impact of making this work from an
+ordinary phone is that high-quality 3D capture no longer needs calibrated rigs or trained operators.
+
+Casual handheld video, however, is very different from careful multi-view photography. Fast camera motion during the
+exposure blurs the frames; dim interiors force a high sensor gain and therefore visible noise; and automatic exposure
+control changes the brightness as the view changes, so the same surface is recorded at different intensities in
+different frames. These artifacts damage the pipeline twice. First, they reduce the number and repeatability of the local
+features that SfM relies on~\cite{colmap}: fewer correspondences survive matching, fewer cameras are registered, poses
+are less accurate, and in severe cases the reconstruction fails altogether. Our own dim recordings show this clearly:
+COLMAP registered only 2 of 110 to 2 of 153 frames in four of our eight recordings (Table~\ref{tab:data}). Second, even
+with correct poses, inconsistent images give contradictory photometric supervision. Because 3DGS densifies wherever the
+rendering loss stays high, artifacts are absorbed into spurious Gaussians instead of being averaged away, which produces
+floaters, doubled surfaces, brightness flicker and an inflated number of primitives.
+
+We address each artifact with a dedicated restoration stage and compare a classical and a learning-based method for
+each: Wiener deconvolution vs.\ MPRNet~\cite{zamir2021} for motion blur, the bilateral filter~\cite{tomasi1998} vs.\
+DnCNN~\cite{zhang2017} for sensor noise, and adaptive gamma correction vs.\ Zero-DCE~\cite{guo2020} for exposure.
+Each classical method is adapted to the capture rather than used with library defaults: the deblurring is applied only to
+frames below a scene-adaptive sharpness threshold, the bilateral parameters are tuned per noise level and a separable
+version is used for speed, and the gamma correction pulls every frame of a sequence to a shared brightness target.
+Each learned method is used with pretrained weights except Zero-DCE, which we retrained with additional losses for
+cross-frame consistency. The stages are then chained into a classical and a learned cascade (deblur $\rightarrow$
+denoise $\rightarrow$ exposure $\rightarrow$ COLMAP $\rightarrow$ 3DGS), implemented as a single command-line tool.
+
+\textbf{Summary of results.} On public benchmarks with ground truth, the learned method wins every artifact: DnCNN beats
+the tuned bilateral filter by 2.1--3.8\,dB on BSD68/Kodak24, and our Zero-DCE beats adaptive gamma on SICE (15.31 vs.\
+14.23\,dB, flicker 0.067 vs.\ 0.113). The classical methods remain attractive for cost: the separable bilateral filter
+runs a 1080p frame in 65\,ms on a laptop CPU, 35$\times$ faster than the direct filter, while matching or exceeding its
+PSNR. On our dim captures the exposure stage cuts the brightness error to the normal-light reference from 1.56 to
+0.028 (Zero-DCE), and the full learned cascade gives the better 3DGS reconstruction (PSNR 13.80 vs.\ 13.51\,dB,
+LPIPS 0.588 vs.\ 0.613).
+
+% =====================================================================
+\section{Literature Review}
+\label{sec:lit}
+
+\subsection{3D Gaussian Splatting and pose estimation}
+Kerbl et al.~\cite{kerbl2023} represent a scene by Gaussians with a 3D mean, a covariance parameterised by scale and
+rotation, an opacity, and spherical-harmonic colour coefficients, optimised by differentiable rasterisation with
+adaptive densification and pruning. Poses and the initial point cloud come from COLMAP~\cite{colmap}, whose
+feature matching and bundle adjustment are themselves sensitive to image degradation. Recent work models blur and
+rolling shutter inside 3DGS~\cite{seiskari2024}; we instead keep the reconstruction unchanged and restore the images
+beforehand, which keeps the comparison between restoration methods clean.
+
+\subsection{Motion blur}
+\textbf{Classical.} Blur handling splits into measurement and inversion. No-reference focus measures score sharpness
+from the image itself: Tenengrad and other gradient-energy operators, frequency-domain energy ratios, and the variance of
+the Laplacian, which Pertuz et al.~\cite{pertuz2013} found competitive at very low cost. Inversion methods recover the
+latent sharp image: Wiener and Richardson--Lucy deconvolution assume a known point-spread function (PSF), while blind
+deconvolution estimates the PSF jointly with the image, e.g.\ with natural-image priors~\cite{fergus2006}.
+\textbf{Learned.} Nah et al.~\cite{nah2017} introduced a multi-scale CNN trained on realistically blurred pairs; later
+work added scale-recurrent networks~\cite{tao2018}, adversarial training~\cite{kupyn2018} and transformers such as
+Restormer~\cite{zamir2022}. MPRNet~\cite{zamir2021} reaches the top quality tier with a multi-stage design.
+
+\textbf{Selected methods.} \emph{Wiener deconvolution} restores a frame $y=h*x+n$ in the frequency domain with
+\begin{equation}
+\hat X(\omega)=\frac{H^*(\omega)}{|H(\omega)|^2+K}\,Y(\omega),
+\label{eq:wiener}
+\end{equation}
+where $H$ is the transfer function of the PSF and the constant $K$ (the noise-to-signal ratio) regularises
+frequencies where $H$ is small. Handheld blur has an unknown PSF, so we estimate a linear motion PSF from the
+cepstrum of each frame (Sec.~\ref{ssec:deblur}). \emph{MPRNet}~\cite{zamir2021} restores the image progressively in
+three stages: the first two are encoder--decoders working on image patches of increasing size, and the last works at
+full resolution. Supervised attention modules pass only useful features between stages, and cross-stage feature
+fusion keeps the multi-scale context. We use the released deblurring weights trained on GoPro.
+
+\subsection{Sensor noise}
+\textbf{Classical.} Smartphone noise is mainly photon shot noise and read noise, amplified by the high ISO of low-light
+capture. Classical denoisers progress from local averaging to non-local and transform-domain methods. Gaussian and
+median filters are cheapest but blur edges indiscriminately. The bilateral filter~\cite{tomasi1998} adds an
+intensity-domain weight that preserves edges. Non-Local Means~\cite{buades2005} averages similar patches across the
+whole image, and BM3D~\cite{dabov2007} groups similar patches into 3D stacks for collaborative shrinkage and is still the
+strongest classical baseline. Fast approximations of the bilateral filter include separable~\cite{pham2005} and
+piecewise-linear~\cite{durand2002} versions.
+\textbf{Learned.} DnCNN~\cite{zhang2017} predicts the noise rather than the image (residual learning);
+FFDNet~\cite{zhang2018ffdnet} adds a tunable noise-level map; Noise2Noise~\cite{lehtinen2018} trains without clean
+targets; and benchmarks on real photographs~\cite{plotz2017} showed that real noise differs from synthetic Gaussian
+noise.
+
+\textbf{Selected methods.} The \emph{bilateral filter} replaces each pixel by a weighted average of its neighbours,
+\begin{equation}
+\hat I(p)=\frac{1}{W_p}\sum_{q\in\Omega} I(q)\, g_{\sigma_s}(\|p-q\|)\, g_{\sigma_r}(\|I(p)-I(q)\|),
+\label{eq:bilateral}
+\end{equation}
+with Gaussian kernels over spatial distance ($\sigma_s$, pixels) and intensity difference ($\sigma_r$, grey levels),
+and $W_p$ the sum of the weights. A neighbour counts if it is both close and similar in value, so edges are kept. We
+chose it over Non-Local Means and BM3D for comparable edge preservation at a far lower cost per frame, which matters for
+videos with hundreds of frames. \emph{DnCNN}~\cite{zhang2017} is a 17-layer CNN (20 layers for the blind models) of
+$3\times3$ convolutions with 64 filters, batch normalisation and ReLU. It learns the residual $R(y)\approx n$ and returns
+$\hat x=y-R(y)$. The blind colour model (CDnCNN-B) handles any noise level $\sigma\in[0,55]$ with one network.
+
+\subsection{Exposure variation}
+\textbf{Classical.} Global methods include gamma correction and histogram equalisation; CLAHE~\cite{pizer1987} limits
+local contrast amplification; Retinex methods~\cite{jobson1997} separate illumination and reflectance.
+\textbf{Learned.} RetinexNet~\cite{wei2018} learns the decomposition; SICE~\cite{cai2018} trains a contrast enhancer from
+multi-exposure stacks; EnlightenGAN~\cite{jiang2021} uses unpaired adversarial training; and Zero-DCE~\cite{guo2020}
+estimates pixel-wise enhancement curves without any reference images.
+
+\textbf{Selected methods.} \emph{Adaptive gamma correction} maps each frame of brightness $\mu_i$ to a target $\mu^\star$
+with $\gamma_i=\log\mu^\star/\log\mu_i$, $\hat I_i=I_i^{\gamma_i}$. \emph{Zero-DCE}~\cite{guo2020} uses a 7-layer
+network (DCE-Net) to predict per-pixel parameters $\alpha$ of the curve $LE(x)=x+\alpha x(1-x)$, applied iteratively
+(8 times). It is trained only with non-reference losses (spatial consistency, exposure control, colour constancy and
+smoothness of the curve maps).
+
+% =====================================================================
+\section{Artifacts and Data Collection}
+\label{sec:data}
+
+\subsection{Artifacts and their effect on the system}
+\textbf{Motion blur} spreads each scene point along the camera trajectory during the exposure. It removes the
+high-frequency detail that SIFT keypoints need, so fewer features are detected and matched, and blurred training views
+teach 3DGS a soft, smeared appearance. \textbf{Sensor noise} is random from frame to frame. It creates spurious
+keypoints, makes descriptors less repeatable, and gives 3DGS contradictory colour targets; densification then spends
+Gaussians on noise. 3DGS already averages some noise across views, so over-smoothing that removes real texture can hurt
+more than the noise itself. \textbf{Exposure variation} changes the recorded brightness of the same surface between
+views. Matching across exposures is harder, and 3DGS reproduces the inconsistency as view-dependent colour and
+flicker. The artifacts are correlated: low light raises the noise and also lengthens the exposure, which increases the
+blur.
+
+\subsection{Dataset}
+We recorded two static indoor scenes (a plush toy on a stool and a second scene \todo{describe scene 2}) with a
+smartphone held by hand, in four conditions each: normal light and steady motion (\texttt{normal}), fast motion
+(\texttt{blur}), dim light (\texttt{dim}), and dim light with fast motion (\texttt{dim\_blur}). Frames were extracted
+with FFmpeg at 16 frames per second and stored at $576\times1024$ (portrait). Table~\ref{tab:data} lists the
+recordings and how COLMAP handles the raw frames. The normal-light recordings serve as the brightness and appearance
+reference for the dim ones. Because the phone's own processing removes most sensor noise in good light, we also built a
+\emph{noisy} copy of every recording with additive Gaussian noise ($\sigma=5$ grey levels, fixed seeds) as a
+controlled noisy input, and we use the synthetically degraded frames as paired references for image-level evaluation.
+For benchmarks with ground truth we use Set12, BSD68, McMaster and Kodak24 (denoising), RealBlur-J~\cite{rim2020}
+(deblurring) and SICE Part~2~\cite{cai2018} (exposure).
+
+\begin{table}[t]
+\centering\footnotesize
+\caption{Our recordings ($576\times1024$, 16\,fps) and COLMAP on the raw frames. Four of eight recordings register only
+2 frames, i.e.\ the reconstruction fails.}
+\label{tab:data}
+\begin{tabular}{lrrrr}
+\toprule
+Recording & Frames & Length & Registered & 3D points\\
+\midrule
+normal\_1 & 75 & 4.7\,s & 75 & 17{,}222\\
+normal\_2 & 153 & 9.6\,s & 2 & 1{,}106\\
+blur\_1 & 79 & 4.9\,s & 74 & 18{,}281\\
+blur\_2 & 92 & 5.8\,s & 92 & 11{,}427\\
+dim\_1 & 89 & 5.6\,s & 43 & 1{,}629\\
+dim\_2 & 110 & 6.9\,s & 2 & 548\\
+dim\_blur\_1 & 72 & 4.5\,s & 2 & 262\\
+dim\_blur\_2 & 142 & 8.9\,s & 2 & 372\\
+\midrule
+Total & 812 & 50.8\,s & 292 & --\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+% =====================================================================
+\section{Approach}
+\label{sec:approach}
+
+\subsection{Overall pipeline}
+Fig.~\ref{fig:pipeline} shows the pipeline. Frames are extracted from the video, then pass through deblurring, denoising
+and exposure correction, and finally through COLMAP and 3DGS. Every stage exists in two branches that are never mixed:
+a \emph{traditional} branch (Wiener, bilateral, adaptive gamma) and an \emph{ML} branch (MPRNet, DnCNN, Zero-DCE). Each
+stage writes its images to its own folder (\texttt{01\_deblur}, \texttt{02\_denoise}, \texttt{03\_exposure}) with the
+original file names and sizes, so any stage can be re-run or skipped and each intermediate result can be evaluated. The
+whole pipeline is one command-line tool (\texttt{python -m recon\_tool}) with one sub-command per stage.
+
+The stage order is deblur $\rightarrow$ denoise $\rightarrow$ exposure. Deblurring comes first because deconvolution
+assumes the blur model of the raw frame; denoising follows because Wiener deconvolution amplifies noise at frequencies
+where $|H|$ is small; and exposure correction comes last so that it does not amplify the noise before it is removed,
+and so that the brightness it sets is the brightness COLMAP and 3DGS see.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[font=\scriptsize, node distance=3mm,
+  blk/.style={draw, rounded corners=1pt, minimum height=6mm, minimum width=12mm, align=center, fill=white},
+  cls/.style={blk, fill=orange!15}, ml/.style={blk, fill=blue!10}, ->, >=Stealth]
+\node[blk] (vid) {Phone\\video};
+\node[blk, below=of vid] (ext) {FFmpeg\\frames};
+\node[cls, right=6mm of vid] (w) {Wiener\\(gated)};
+\node[ml, right=6mm of ext] (m) {MPRNet};
+\node[cls, right=of w] (b) {Separable\\bilateral};
+\node[ml, right=of m] (d) {DnCNN};
+\node[cls, right=of b] (g) {Adaptive\\gamma};
+\node[ml, right=of d] (z) {Zero-DCE\\(ours)};
+\node[blk, below=5mm of $(m)!0.5!(z)$] (col) {COLMAP: poses + sparse points};
+\node[blk, below=of col] (gs) {3DGS (gsplat), 30k steps};
+\node[blk, below=of gs] (ev) {Evaluation: PSNR / SSIM / LPIPS, registration};
+\draw (vid) -- (ext); \draw (ext) -- (w); \draw (ext) -- (m);
+\draw (w) -- (b); \draw (b) -- (g); \draw (m) -- (d); \draw (d) -- (z);
+\draw (g.east) -- ++(2mm,0) |- (col.east); \draw (z.south) -- (col.north -| z.south);
+\draw (col) -- (gs); \draw (gs) -- (ev);
+\node[above=0mm of w, text=orange!70!black] {deblur};
+\node[above=0mm of b, text=orange!70!black] {denoise};
+\node[above=0mm of g, text=orange!70!black] {exposure};
+\end{tikzpicture}
+\caption{The pipeline. Orange: traditional branch; blue: ML branch. Both branches run the same COLMAP and 3DGS
+settings, so differences in the reconstruction come from the preprocessing alone.}
+\label{fig:pipeline}
+\end{figure}
+
+\subsection{Motion blur: gated Wiener deconvolution and MPRNet}
+\label{ssec:deblur}
+\textbf{Gating.} Deblurring a sharp frame only adds ringing, so each frame is deblurred only if it is blurry. Sharpness is
+measured by the variance of the Laplacian (kernel $[0\ 1\ 0;\,1\ {-4}\ 1;\,0\ 1\ 0]$),
+\begin{equation}
+Q_i=\operatorname{Var}\!\big(\nabla^2 I_i\big),
+\end{equation}
+and a frame is processed when $Q_i$ is below a scene-adaptive threshold $\tau_Q$, by default the 50th percentile of the
+scores of the current sequence. (An alternative we considered is Otsu's threshold~\cite{otsu1979} on the $Q_i$, which
+splits the frames into a blurry and a sharp class by maximising $w_0w_1(\mu_0-\mu_1)^2$.) The procedure is repeated
+for three passes, re-computing $Q_i$ and $\tau_Q$ on the previous pass's output each time, and for every frame the pass
+with the highest Laplacian variance is kept.
+
+\textbf{PSF estimation and Wiener filter.} For the classical branch we estimate a linear motion PSF per frame from the
+cepstrum. The frame is converted to grey, downscaled to at most 512 pixels, mean-subtracted and windowed with a 2D Hann
+window; the cepstrum is $\mathcal{F}^{-1}\{\log|\mathcal{F}\{I\}|\}$. A linear blur of length $L$ produces a strong
+cepstral peak at distance $L$ from the origin, in the direction of the motion, so the peak position within
+$L\in[3,17]$ pixels gives the blur length and angle. The PSF is a line of that length and angle, and the frame is
+deconvolved channel by channel with Eq.~\eqref{eq:wiener}, using $K=0.15$ and reflective padding to avoid wrap-around
+artifacts. \textbf{MPRNet} uses the released GoPro weights and is run on $384\times384$ tiles with 32-pixel overlap to
+bound memory, with the same gating and best-pass selection.
+
+\subsection{Sensor noise: separable bilateral filter and DnCNN}
+\label{ssec:denoise}
+\textbf{Tuning.} The bilateral parameters were tuned by grid search on one set and tested on another, so they are not
+fitted to the test data: Set12 (grey) and McMaster (colour) for tuning, BSD68 and Kodak24 for testing, at noise
+$\sigma_n=15,25,50$. The 2D grid was $\sigma_s\in\{0.75,1,1.5,2,3\}$ (grey) or $\{1,1.5,2\}$ (colour) and
+$\sigma_r\in\{10,\dots,300\}$ grey levels. The tuned colour values are $(\sigma_s,\sigma_r)=(2,20)$, $(1.5,50)$ and
+$(2,100)$ for $\sigma_n=15,25,50$. Our NumPy implementation matches OpenCV's within 0.05\,dB.
+
+\textbf{Making it fast.} The direct filter needs $(2r+1)^2$ weight evaluations per pixel ($r=\lceil 2\sigma_s\rceil$),
+about 2.3\,s for a 1080p colour frame. We implemented and compared several faster versions: a float32 vectorised
+version, a Numba JIT version with an exponential look-up table, a sparse (checkerboard) window, the piecewise-linear
+approximation of Durand and Dorsey~\cite{durand2002}, and a \emph{separable} filter~\cite{pham2005}. The separable filter
+applies a 1D bilateral along the rows and then along the columns,
+\begin{equation}
+\hat I=\mathcal{B}^{\text{col}}_{\sigma_s,\sigma_{r2}}\big(\mathcal{B}^{\text{row}}_{\sigma_s,\sigma_r}(I)\big),
+\end{equation}
+which costs $2(2r+1)$ instead of $(2r+1)^2$ evaluations per pixel. It is not exact, because the range weight depends on
+the pixel values: the column pass sees an image the row pass has already smoothed. We therefore give the second pass its
+own range parameter $\sigma_{r2}$ and re-tuned all three parameters on the same protocol, with
+$\sigma_r\in\{0.75,\dots,8\}\cdot\sigma_n$ and $\sigma_{r2}\in\{0.5,0.75,1\}\cdot\sigma_r$. The tuned colour values are
+$(\sigma_s,\sigma_r,\sigma_{r2})=(2,22.5,16.9)$, $(2,37.5,28.1)$, $(3,75,37.5)$.
+
+\textbf{Noise-adaptive strength.} On real frames the noise level is unknown, so it is estimated per frame and per colour
+channel with Immerk{\ae}r's method~\cite{immerkaer1996}, which convolves the image with a mask that cancels smooth
+structure and leaves the noise. Parameters tuned for $\sigma_n\geq15$ over-smooth the much cleaner phone frames, so the
+strength follows the measured noise $\hat\sigma$: a gentle pass ($\sigma_s=1$, $\sigma_r=3\hat\sigma$,
+$\sigma_{r2}=0.75\sigma_r$) for $\hat\sigma\leq7$, one tuned pass for $7<\hat\sigma\leq20$, and four tuned passes
+(a cascade) above 20. An optional gate passes a frame through untouched when its noise is below
+$\max(1,\ \mathrm{median}+2\cdot1.4826\,\mathrm{MAD})$ of its sequence, so clean frames keep all their texture.
+
+\textbf{DnCNN} uses the pretrained blind colour model (CDnCNN-B) without fine-tuning, run on $384\times384$ tiles with
+32-pixel overlap (Apple MPS or CUDA when available).
+
+\subsection{Exposure variation: improved adaptive gamma and retrained Zero-DCE}
+\label{ssec:exposure}
+Both branches measure a frame on log-luminance: brightness $\mu=\exp(\overline{\log Y})$ and contrast
+$s=\operatorname{std}(\log Y)$. The shared target $(\mu^\star,s^\star)$ is the median over the sequence, or over a
+normal-light reference video of the same scene, which is what we used. Pulling every frame to one target turns a
+per-image operation into an inter-frame consistency constraint, and makes the comparison fair: only \emph{how} the
+target is reached differs between the branches.
+
+\textbf{Improved adaptive gamma.} The luminance is mapped as
+\begin{equation}
+Y'=\mathrm{soft}\big(c\,Y^{a}\big),\quad a=\mathrm{clip}\big((s^\star/s)^{0.5},0.7,1.4\big),\quad c=\mu^\star/\mu^{a},
+\end{equation}
+so the frame lands on $\mu^\star$ and moves halfway to the target contrast. R, G and B are scaled together (colours
+preserved), highlights roll off smoothly above 0.85, already blown-out pixels are left alone, and the gain is refined
+in a closed loop (up to 4 iterations) so that very dark frames really reach $\mu^\star$.
+
+\textbf{Zero-DCE, retrained.} We retrained DCE-Net (79{,}416 parameters) from scratch on SICE Part~2 (183 training
+scenes, 46 held-out test scenes) with these changes: the curves act on luminance only (the first version washed out
+colours); a contrast-preservation loss (weight 3) against hazy output; the gain to $\mu^\star$ is applied inside
+training so the network learns the final look; and a multi-exposure consistency loss (weight 5) that asks for the same
+output for two exposures of one scene, which reduces flicker. Mixed precision halved the training time (15 epochs,
+$\approx$36\,s each on a laptop GPU). At inference the output is rescaled to $\mu^\star$ like the gamma branch.
+Optional post-processing (non-local-means denoising, a darken-only tone match to the reference, an exposure scale) is
+applied with the same settings to every frame of a sequence.
+
+\subsection{Combined artifacts: the cascades}
+The two cascades run the three stages in order on the same frames. Severity gating is built into the stages: the
+deblur stage only touches frames below the sharpness threshold, the denoising strength follows the measured noise (with
+an optional noise gate), and the exposure gain is the identity for frames already at $\mu^\star$. COLMAP uses a
+\texttt{SIMPLE\_RADIAL} camera shared by all frames (they come from one video) and exhaustive matching; the model with the
+most registered images is kept. 3DGS is trained with gsplat~\cite{gsplat} through NerfBaselines for 30{,}000 steps with
+identical settings in both branches.
+
+% =====================================================================
+\section{Results}
+\label{sec:results}
+
+\subsection{Motion blur}
+\todo{Rushil: add the deblurring results here, e.g.\ RealBlur-J PSNR/SSIM for input, Wiener and MPRNet, the mean
+Laplacian gain per method (from \texttt{01\_deblur/metrics.csv}), runtime per frame, and COLMAP registration on
+\texttt{blur\_1}/\texttt{blur\_2} after each method. A table in the style of Table~\ref{tab:denoise} and one image
+comparison would fit here.}
+
+\subsection{Sensor noise}
+\textbf{Benchmarks.} Table~\ref{tab:denoise} compares the denoisers on the held-out test sets. The bilateral filter beats
+a tuned Gaussian filter by 0.1--2.7\,dB, the gain shrinking as noise grows; a second bilateral pass with re-tuned
+$\sigma_r$ adds 0.2--0.6\,dB. DnCNN beats the bilateral filter by 2.1--3.8\,dB, and the gap grows with the noise; our
+DnCNN numbers match those reported in~\cite{zhang2017}.
+
+\begin{table}[t]
+\centering\footnotesize
+\setlength{\tabcolsep}{3pt}
+\caption{Denoising on the test sets, PSNR (dB) / SSIM. Parameters tuned on Set12 / McMaster.}
+\label{tab:denoise}
+\begin{tabular}{lcccccc}
+\toprule
+& \multicolumn{3}{c}{BSD68 (grey)} & \multicolumn{3}{c}{Kodak24 (colour)}\\
+\cmidrule(lr){2-4}\cmidrule(lr){5-7}
+$\sigma_n$ & 15 & 25 & 50 & 15 & 25 & 50\\
+\midrule
+Noisy & 24.80 & 20.48 & 14.92 & 24.76 & 20.44 & 14.87\\
+ & .590 & .416 & .218 & .535 & .359 & .179\\
+Gaussian & 28.25 & 26.12 & 23.73 & 28.90 & 26.56 & 24.30\\
+ & .786 & .690 & .556 & .771 & .630 & .540\\
+Bilateral & 29.56 & 26.99 & 23.87 & 31.62 & 28.52 & 25.03\\
+ & .826 & .720 & .552 & .839 & .732 & .565\\
+Bilat.\ 2 passes & 29.80 & 27.16 & 24.33 & 31.80 & 29.16 & 25.58\\
+ & .836 & .745 & .592 & .858 & .774 & .603\\
+Separable & -- & -- & -- & 31.74 & 29.02 & 25.82\\
+ & & & & .854 & .760 & .623\\
+DnCNN (blind) & \textbf{31.62} & \textbf{29.16} & \textbf{26.22} & \textbf{34.50} & \textbf{32.04} & \textbf{28.85}\\
+ & .892 & .830 & .718 & .922 & .878 & .790\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\textbf{Speed.} Fig.~\ref{fig:speed} plots quality against runtime for every bilateral implementation. On a 1080p colour
+frame the direct filter takes 2.30\,s and the separable filter 65\,ms (35$\times$ faster), while its re-tuned
+parameters give 0.1, 0.5 and 0.8\,dB \emph{more} than the direct filter on Kodak24 at $\sigma_n=15,25,50$. The separable
+filter is therefore the version used in the pipeline. DnCNN takes about 0.21\,s per $576\times1024$ frame on an Apple
+M1 Pro GPU (MPS), against 25\,ms for the adaptive separable filter on the CPU.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{figures/step13_speed_vs_psnr.png}
+\caption{Bilateral implementations: mean PSNR over $\sigma_n=15/25/50$ against time per 1080p colour frame (log scale).
+Up-left is better; the separable filter is both fast and accurate.}
+\label{fig:speed}
+\end{figure}
+
+\textbf{Our frames.} The phone's own processing leaves very little noise: the estimated noise of the deblurred frames is
+0.2--1.1 grey levels. Applying benchmark-tuned parameters to them blurred good frames, which motivated the
+noise-adaptive strength and the gate; with the gate on, all real frames pass through untouched. To measure the denoisers
+on our scenes we added Gaussian noise ($\sigma=5$) to the 470 Wiener-deblurred frames and compared against the clean
+deblurred frames (Fig.~\ref{fig:denoise}, Table~\ref{tab:denoise_real}). Both denoisers improve every one of the 470
+frames: PSNR rises from 34.8 to 42.2\,dB (separable) and 43.7\,dB (DnCNN), SSIM from 0.73 to 0.91 and 0.90, and the
+estimated noise falls from 4.6 to about 0.3. DnCNN gives the higher PSNR on 78\% of the frames; the gap is largest on
+the bright, textured \texttt{blur\_1} (+4.0\,dB) and nearly zero on the darkest scenes, where the separable filter has
+the higher SSIM (0.870 vs.\ 0.847 on \texttt{dim\_2}).
+
+\begin{table}[t]
+\centering\footnotesize
+\setlength{\tabcolsep}{3pt}
+\caption{Deblurred frames + Gaussian noise ($\sigma=5$), mean per scene. PSNR (dB) / SSIM against the clean deblurred
+frame.}
+\label{tab:denoise_real}
+\begin{tabular}{lccc}
+\toprule
+Scene & Noisy & Separable bilateral & DnCNN\\
+\midrule
+blur\_1 & 34.19 / .833 & 38.85 / .959 & \textbf{42.85 / .980}\\
+dim\_1 & 34.37 / .729 & 42.98 / .944 & \textbf{45.59 / .956}\\
+dim\_2 & 35.16 / .705 & 42.59 / \textbf{.870} & \textbf{42.88} / .847\\
+dim\_blur\_1 & 34.55 / .720 & 43.11 / .929 & \textbf{45.03 / .934}\\
+dim\_blur\_2 & 35.23 / .703 & 42.61 / \textbf{.866} & \textbf{42.72} / .839\\
+\midrule
+All (470) & 34.77 / .731 & 42.20 / \textbf{.908} & \textbf{43.74} / .902\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{figures/denoise_bars.pdf}\\
+\includegraphics[width=\linewidth]{figures/denoise_hists.pdf}
+\caption{Denoising our deblurred frames with $\sigma=5$ added. Top: mean PSNR and SSIM per scene. Bottom: PSNR gain
+and estimated noise per frame, over all 470 frames.}
+\label{fig:denoise}
+\end{figure}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{figures/denoise_frame.png}
+\caption{The noisiest frame of \texttt{dim\_blur\_2} (frame 113): noisy input, separable bilateral, DnCNN.}
+\label{fig:frame}
+\end{figure}
+
+\subsection{Exposure variation}
+On the 46 unseen SICE test scenes (360 frames, pixel-aligned ground truth, same brightness target for all methods),
+our Zero-DCE gives PSNR 15.31\,dB against 14.23\,dB for improved adaptive gamma and 12.63\,dB for the input, SSIM 0.631
+vs.\ 0.622 vs.\ 0.493, and the lowest flicker (0.067 vs.\ 0.113 vs.\ 0.697). It leads for every input exposure, from
+very dark (15.16 vs.\ 14.50\,dB) to very bright (15.15 vs.\ 14.01\,dB) (Fig.~\ref{fig:sice}).
+
+On our eight dim sequences (four scenes, each after MPRNet and Wiener restoration) the reference is the normal-light
+recording, a separate video, so frames are matched to the most similar reference view with SIFT and a homography before
+PSNR and SSIM are computed (Table~\ref{tab:exposure}). Zero-DCE reaches the reference brightness most accurately and
+with 4$\times$ less flicker than gamma, and has the best matched-view PSNR and SSIM; adaptive gamma keeps contrast and
+the tone distribution slightly closer. Neither removes the warm colour cast of the low-light recordings.
+
+\begin{table}[t]
+\centering\footnotesize
+\caption{Exposure correction of our dim captures against the normal-light video (mean of 8 sequences; PSNR/SSIM over the
+4 sequences that could be matched).}
+\label{tab:exposure}
+\begin{tabular}{lccc}
+\toprule
+Metric & Input & Adapt.\ gamma & Zero-DCE\\
+\midrule
+Brightness error $\downarrow$ & 1.558 & 0.146 & \textbf{0.028}\\
+Flicker $\downarrow$ & 0.358 & 0.071 & \textbf{0.017}\\
+PSNR, matched $\uparrow$ & 8.44 & 9.54 & \textbf{10.96}\\
+SSIM, matched $\uparrow$ & 0.436 & 0.429 & \textbf{0.467}\\
+Contrast error $\downarrow$ & 14.10 & \textbf{4.28} & 5.02\\
+Tone-hist.\ distance $\downarrow$ & 36.86 & \textbf{6.64} & 7.62\\
+Colour-cast error $\downarrow$ & \textbf{10.68} & 11.56 & 13.14\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{figures/sice_psnr_ssim_by_exposure.png}
+\caption{SICE test scenes: PSNR and SSIM by input exposure, adaptive gamma vs.\ our Zero-DCE.}
+\label{fig:sice}
+\end{figure}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{figures/restored_dim_1_matched_view.jpg}
+\caption{\texttt{dim\_1}: restored input, adaptive gamma and Zero-DCE, next to the matched normal-light reference view.}
+\label{fig:dim1}
+\end{figure}
+
+\subsection{Combined artifacts}
+Table~\ref{tab:cascade} compares the two full cascades through COLMAP and 3DGS. \todo{confirm: scene(s), whether these
+are held-out novel views, and the intensity scale of MSE/MAE}. The learned cascade is better on PSNR (13.80 vs.\
+13.51\,dB), SSIM (0.490 vs.\ 0.489) and LPIPS~\cite{lpips} (0.588 vs.\ 0.613), the metric closest to perceived quality.
+The absolute PSNR is low for both because the reference is a separately recorded normal-light video, not a pixel-aligned
+ground truth. \todo{the MSE and MAE columns disagree (learned is better on MSE but worse on MAE), which a single
+image set cannot produce with consistent definitions; please re-check those two columns before submission.}
+
+\begin{table}[t]
+\centering\footnotesize
+\setlength{\tabcolsep}{4pt}
+\caption{Full cascades (deblur $\rightarrow$ denoise $\rightarrow$ exposure $\rightarrow$ COLMAP $\rightarrow$ 3DGS).}
+\label{tab:cascade}
+\begin{tabular}{lccccc}
+\toprule
+Method & PSNR$\uparrow$ & SSIM$\uparrow$ & MSE$\downarrow$ & MAE$\downarrow$ & LPIPS$\downarrow$\\
+\midrule
+Classical cascade & 13.514 & 0.489 & 0.174 & 0.0446 & 0.6133\\
+ML cascade & \textbf{13.802} & \textbf{0.490} & \textbf{0.041} & 0.1681 & \textbf{0.5877}\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Discussion}
+\textbf{Learned vs.\ classical.} Wherever there is ground truth, the learned method wins, and by a wide margin for
+denoising (2--4\,dB). The learned methods were trained on large data and model the image prior implicitly, while the
+classical ones rely on a fixed, local model: a linear motion PSF, a Gaussian range kernel, a global gamma curve.
+On our phone frames the margins shrink: the learned cascade wins the 3DGS comparison by only 0.3\,dB and 0.03 LPIPS,
+and in the darkest scenes the separable filter has the better SSIM. Two reasons stand out. First, the phone already
+denoises, so the remaining noise is small and the deblurring and exposure stages decide most of the outcome. Second,
+3DGS averages evidence across views, which partly absorbs the residual differences between the methods.
+
+\textbf{Pros of the classical branch.} It is transparent and cheap: every parameter has a physical meaning (blur
+length, noise level, brightness target), it runs on a laptop CPU (65\,ms per 1080p frame for the separable filter), it
+needs no training data, and it cannot hallucinate texture, so it stays consistent across views. Tuning on one set and
+testing on another keeps it honest. \textbf{Cons.} The models are too simple for real blur, which is spatially varying
+and not linear; Wiener deconvolution amplifies noise and leaves about 30\% of pixels at exactly 0 in very dark frames,
+which no later gain can recover; and parameters tuned on synthetic noise over-smooth clean phone frames unless they
+adapt to the measured noise.
+
+\textbf{Pros of the ML branch.} Higher quality on every benchmark, a single blind model for any noise level, and, for
+Zero-DCE, much better brightness consistency (flicker 0.017 vs.\ 0.071), which is exactly what 3DGS needs.
+\textbf{Cons.} It needs a GPU for practical speed (DnCNN is about 8$\times$ slower than the separable filter here), the
+pretrained weights were trained on synthetic Gaussian noise and GoPro blur, which do not match our sensor, and learned
+restoration can invent plausible detail that differs between views.
+
+\textbf{Interpretation.} Most of the failure on our dim recordings is a registration failure, not an appearance
+problem: four of eight raw recordings register only 2 frames. Restoration that makes features repeatable (sharper,
+consistently exposed frames) therefore matters more than restoration that optimises PSNR. The measured noise of real
+phone frames (0.2--1.1 grey levels) is far below the benchmark levels, which is why gating and noise-adaptive strength
+were necessary: an un-gated denoiser removed real texture, the risk the proposal anticipated.
+
+\textbf{Limitations.} Image-level results on our scenes rely on synthetic noise, which does not model real sensor noise;
+the reference for exposure and 3DGS is a separate recording, so absolute PSNR is low; DnCNN was not fine-tuned on our
+sensor as originally planned; and the 3DGS comparison covers few scenes and a single seed.
+
+% =====================================================================
+\section{Summary and Future Work}
+\label{sec:summary}
+We built an artifact-aware preprocessing pipeline for smartphone 3DGS that handles motion blur, sensor noise and
+exposure variation, each with a classical and a learned method, and chains them into two complete cascades with one
+command-line tool. On benchmarks the learned methods win: DnCNN beats the tuned bilateral filter by 2.1--3.8\,dB and
+our retrained Zero-DCE beats adaptive gamma by 1.1\,dB with 40\% less flicker. A separable bilateral filter makes the
+classical denoiser 35$\times$ faster without losing quality, and noise-adaptive strength keeps it from damaging clean
+frames. On our dim captures the learned cascade gives the better reconstruction (PSNR 13.80 vs.\ 13.51\,dB, LPIPS 0.588
+vs.\ 0.613), while the classical cascade stays close at a fraction of the cost.
+
+Future work: (1) fine-tune DnCNN and MPRNet on noise and blur calibrated to our own sensor (e.g.\ from bright/dim pairs
+of the same scene), instead of synthetic Gaussian noise and GoPro blur; (2) a brightness-aware noise estimate that
+corrects for clipping at black, which makes dark frames read their noise too low; (3) spatially varying PSF estimation
+for the classical deblurring; (4) a learned, per-frame severity score that decides which stages to run and drops frames
+only while the remaining views still cover the trajectory; (5) evaluate on held-out novel views of more scenes and
+public multi-view data (Mip-NeRF~360, Tanks and Temples) with several seeds, and report primitive count and training
+time; and (6) move restoration inside 3DGS by modelling blur and exposure per camera~\cite{seiskari2024}.
+
+% =====================================================================
+\section{Team Member Contributions}
+\label{sec:contrib}
+\begin{table}[h]
+\centering\footnotesize
+\begin{tabular}{llc}
+\toprule
+Member & Work & Share\\
+\midrule
+Rushil R. Malode & motion blur (Wiener, MPRNet), pipeline tool, COLMAP and 3DGS & \todo{\%}\\
+Himanshu Borkar & sensor noise (bilateral, fast bilateral, DnCNN), noise analysis & \todo{\%}\\
+Anshuli C. & exposure (adaptive gamma, Zero-DCE retraining), evaluation & \todo{\%}\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\section{GitHub}
+\label{sec:github}
+All code, the trained Zero-DCE weights, figures and instructions to reproduce the results are at
+\url{https://github.com/RushilRMalode/Artifact-aware-3DGS}. The pipeline runs as
+\texttt{python -m recon\_tool \{extract, deblur, denoise, exposure, colmap, gsplat\} --name <run>}; each stage folder
+has a README with its inputs, outputs and options. \todo{add the dataset link (frames of the 8 recordings) and a
+top-level README.}
+
+\vfill\pagebreak
+\bibliographystyle{IEEEbib}
+\bibliography{refs}
+
+\end{document}
