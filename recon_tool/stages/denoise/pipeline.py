@@ -84,6 +84,8 @@ def run_branch(
     tile,
     overlap,
     device,
+    bilateral_mode="adaptive",
+    gate=False,
 ):
     branch = BRANCHES[method]
 
@@ -129,6 +131,23 @@ def run_branch(
 
         model_device = "cpu"
 
+        if bilateral_mode != "direct":
+            from .scripts import adaptive
+            from .scripts import fast_bilateral
+
+            fast_bilateral.warmup()
+
+        # Sequence noise gate: frames at or below the threshold are copied unchanged.
+        gate_thr = None
+        if gate:
+            levels = [
+                estimate_noise(read_rgb(p).astype(np.float64)) for p in images
+            ]
+            gate_thr = adaptive.gate_threshold(levels) if bilateral_mode != "direct" \
+                else max(1.0, float(np.median(levels)) + 2 * 1.4826 * float(
+                    np.median(np.abs(np.array(levels) - np.median(levels)))))
+            print(f"noise gate threshold: {gate_thr:.2f}", flush=True)
+
     if stage_dir.exists() and overwrite:
         shutil.rmtree(stage_dir)
 
@@ -142,6 +161,7 @@ def run_branch(
 
         chosen_s = None
         chosen_r = None
+        chosen_r2 = None
         reason = None
         estimated = None
         level = None
@@ -158,6 +178,7 @@ def run_branch(
             chosen_s, chosen_r, reason = params_for(
                 "color", level, passes
             )
+            chosen_r2 = None
 
             chosen_s = (
                 float(sigma_s)
@@ -177,10 +198,27 @@ def run_branch(
                 np.float32 if precision == 32 else np.float64
             )
 
-            for _ in range(passes):
-                result = bilateral_filter_color(
-                    result, chosen_s, chosen_r
-                )
+            if gate_thr is not None and estimated <= gate_thr:
+                reason = f"gated: noise {estimated:.2f} <= {gate_thr:.2f}, unchanged"
+                chosen_s = chosen_r = None
+
+            elif bilateral_mode == "adaptive" and sigma_s is None and sigma_r is None:
+                result, reason = adaptive.denoise_adaptive(result, level)
+                chosen_s = chosen_r = None
+
+            elif bilateral_mode in ("separable", "adaptive"):
+                (ts, tr, tr2), tl = adaptive.tuned_for(level)
+                chosen_s = float(sigma_s) if sigma_s is not None else ts
+                chosen_r = float(sigma_r) if sigma_r is not None else tr
+                chosen_r2 = chosen_r * (tr2 / tr)
+                result = adaptive.separable(result, chosen_s, chosen_r, chosen_r2, passes)
+                reason = f"separable, tuned at noise {tl} (params/fast_bilateral_params.json)"
+
+            else:
+                for _ in range(passes):
+                    result = bilateral_filter_color(
+                        result, chosen_s, chosen_r
+                    )
 
         elapsed = time.perf_counter() - start
         relative = path.relative_to(input_dir)
@@ -197,6 +235,8 @@ def run_branch(
             "noise_level_used": level,
             "sigma_s": chosen_s,
             "sigma_r": chosen_r,
+            "sigma_r2": chosen_r2 if method == "bilateral" else None,
+            "bilateral_mode": bilateral_mode if method == "bilateral" else None,
             "passes": passes if method == "bilateral" else 1,
             "parameter_source": reason,
             "device": model_device,
@@ -248,7 +288,12 @@ def run(
     tile=384,
     overlap=32,
     device="auto",
+    bilateral_mode="adaptive",
+    gate=False,
 ):
+    if bilateral_mode not in {"adaptive", "separable", "direct"}:
+        raise ValueError("bilateral_mode must be adaptive, separable or direct")
+
     if method not in {"both", "dncnn", "bilateral"}:
         raise ValueError("Invalid method")
 
@@ -294,6 +339,8 @@ def run(
             tile=tile,
             overlap=overlap,
             device=device,
+            bilateral_mode=bilateral_mode,
+            gate=gate,
         )
 
     return results

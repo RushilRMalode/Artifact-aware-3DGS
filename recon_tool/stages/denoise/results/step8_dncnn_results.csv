@@ -1,0 +1,10 @@
+dataset,noise_sigma,method,psnr_db,ssim,seconds_per_image
+bsd68,15,DnCNN-S (dncnn_15),31.746,0.8960,0.0501
+bsd68,15,DnCNN-B (blind),31.622,0.8922,0.0573
+bsd68,25,DnCNN-S (dncnn_25),29.234,0.8334,0.0537
+bsd68,25,DnCNN-B (blind),29.163,0.8297,0.0618
+bsd68,50,DnCNN-S (dncnn_50),26.228,0.7206,0.0597
+bsd68,50,DnCNN-B (blind),26.220,0.7177,0.0588
+kodak24,15,CDnCNN-B (colour blind),34.496,0.9218,0.0912
+kodak24,25,CDnCNN-B (colour blind),32.039,0.8781,0.0884
+kodak24,50,CDnCNN-B (colour blind),28.848,0.7902,0.0882

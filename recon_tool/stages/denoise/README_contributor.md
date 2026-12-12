@@ -1,58 +1,64 @@
-# Denoising (ECE-253) — built step by step
+# Denoising stage (sensor noise) — contributor notes
 
-Workflow: algorithms live in `scripts/`, all testing and analysis happens in a
-Jupyter testbench in `testbench/`. A final script comes only at the end, once
-the algorithms are settled.
+Classical branch: **bilateral filter** (direct 2D, and a fast **separable** version with noise-adaptive
+strength). ML branch: **DnCNN** (pretrained blind colour model, CDnCNN-B).
 
 ## Layout
 
-    Denoising/
-    ├── bilateral_denoise.py   # final CLI: evaluate / denoise / noise
-    ├── scripts/               # algorithms: noise, filters, metrics, data, dncnn, improved
-    ├── testbench/             # Jupyter testbench (all analysis happens here)
-    ├── data/                  # datasets (auto-downloaded, git-ignored) + 2 sample images
-    ├── models/                # DnCNN weights (auto-downloaded, git-ignored)
-    └── outputs/               # tuned params (*.json), result tables (*.csv), figures
+    denoise/
+    ├── pipeline.py            # stage entry point run(): 01_deblur -> 02_denoise for both branches
+    ├── bilateral_denoise.py   # standalone CLI: evaluate / denoise / noise (tuning + single images)
+    ├── scripts/
+    │   ├── fast_bilateral.py  # fast bilateral variants: numpy_opt, numba (+LUT), sparse, separable, piecewise
+    │   ├── adaptive.py        # noise-adaptive separable denoiser + sequence noise gate (used by pipeline.py)
+    │   ├── filters.py         # mean / Gaussian / direct bilateral (grey + colour)
+    │   ├── dncnn.py           # DnCNN model, weight download, inference
+    │   ├── improved.py, noise.py, metrics.py, data.py
+    ├── params/                # tuned parameters (committed)
+    │   ├── best_params.json            # direct bilateral, tuned at noise 15/25/50 (Set12 / McMaster)
+    │   ├── cascade_params.json         # direct bilateral, re-tuned per number of passes
+    │   ├── lut_params.json             # direct bilateral, ~10 noise levels, interpolated
+    │   └── fast_bilateral_params.json  # every fast variant, incl. separable (sigma_s, sigma_r, sigma_r2)
+    ├── notebooks/             # analysis (run from this folder)
+    │   ├── step13_fast_bilateral.ipynb / .py      # speed vs quality of the fast variants, re-tuning
+    │   ├── step14_dataset_denoise.ipynb           # noise statistics of real frames, gated adaptive denoising
+    │   ├── step15_noisy_deblurred_denoise.ipynb   # deblurred frames + synthetic noise -> separable, vs clean
+    │   └── step16_dncnn_noisy_deblurred_denoise.ipynb  # the same with DnCNN
+    └── results/               # tables and figures used in the report
+
+## Pipeline usage (from the repository root)
+
+    python -m recon_tool denoise --name <run>                                   # both branches, adaptive separable
+    python -m recon_tool denoise --name <run> --method bilateral --gate         # skip frames that are already clean
+    python -m recon_tool denoise --name <run> --method bilateral --bilateral-mode separable --passes 4   # cascade
+    python -m recon_tool denoise --name <run> --method bilateral --bilateral-mode direct             # original 2D filter
+    python -m recon_tool denoise --name <run> --method dncnn --device cpu
+
+| Option | Default | Meaning |
+|---|---|---|
+| `--bilateral-mode` | `adaptive` | `adaptive`: separable filter whose strength follows the measured noise (<=7 gentle pass, <=20 one tuned pass, >20 four passes); `separable`: tuned separable filter, `--passes` times; `direct`: original 2D bilateral |
+| `--gate` | off | per sequence, frames with noise <= max(1, median + 2 x robust std) are left unchanged |
+| `--noise` | estimated | noise level used to pick parameters (Immerkaer estimate per frame otherwise) |
+| `--sigma-s`, `--sigma-r` | tuned | explicit parameters (separable: sigma_r2 keeps the tuned ratio) |
+| `--passes` | 1 | passes for `separable` / `direct` |
+
+`02_denoise/metrics.csv` records, per frame, the estimated noise, the mode and the parameters used.
+
+## Methods and results
+
+- **Separable bilateral**: a 1D bilateral along rows, then along columns (second pass with its own, smaller
+  sigma_r2). Cost 2(2r+1) instead of (2r+1)^2 per pixel. On a 1080p colour frame: 65 ms vs 2.30 s for the direct
+  filter (35x), and +0.1 / +0.5 / +0.8 dB over it on Kodak24 at noise 15 / 25 / 50 after re-tuning
+  (`results/step13_*`).
+- **Tuning protocol**: grid search on Set12 (grey) / McMaster (colour), test on BSD68 / Kodak24, AWGN 15/25/50.
+- **Real frames**: the phone leaves very little noise (0.2-1.1 grey levels after deblurring), so benchmark-tuned
+  parameters over-smooth; hence the noise-adaptive strength and the gate.
+- **Deblurred frames + noise sigma 5** (470 frames, `results/denoise_*`): PSNR 34.8 -> 42.2 dB (separable,
+  ~25 ms/frame CPU) and 43.7 dB (DnCNN, ~0.2 s/frame on Apple MPS); SSIM 0.73 -> 0.91 / 0.90.
 
 ## Setup
 
-    python3 -m venv venv && source venv/bin/activate
-    pip install -r requirements.txt
+    pip install -r recon_tool/stages/denoise/requirements.txt
 
-    cd testbench
-    jupyter notebook step01_mean_filter.ipynb
-
-## Roadmap (one step at a time; we move on only when the current step makes sense)
-
-1. **Noise + mean filter + PSNR**  (done)
-2. **Gaussian filter** (closer neighbours count more: the "spatial" weight)  (done)
-3. **Bilateral filter**, slow and readable version (adds the "range" weight)  (done)
-4. **Make it fast**, and check it against OpenCV  (done)
-5. **Colour images**  (done)
-6. **Proper evaluation**: tune on Set12 / McMaster, test on BSD68 / Kodak24, PSNR + SSIM, figures  (done)
-7. **Final script**: `bilateral_denoise.py`  (done)
-8. **DnCNN, pretrained (inference only)**: `scripts/dncnn.py`, testbench step 8, weights in `models/`  (done)
-
-## Final script (step 7)
-
-Run from this folder:
-
-    python bilateral_denoise.py evaluate            # reproduce step 6: tune + test, ~8-10 min
-    python bilateral_denoise.py evaluate --quick    # 4 images per set, quick check
-    python bilateral_denoise.py denoise photo.jpg                 # estimate noise, pick tuned params
-    python bilateral_denoise.py denoise photo.jpg --noise 25      # give the noise level yourself
-    python bilateral_denoise.py denoise photo.jpg --sigma-s 1.5 --sigma-r 50   # explicit params
-    python bilateral_denoise.py denoise grained.png --clean original.png   # + PSNR/SSIM report and comparison figure
-    python bilateral_denoise.py denoise grained.png --clean original.png --resize 1008 0 --precision 32  # faster
-    python bilateral_denoise.py noise photo.jpg                            # estimate the noise level
-    python bilateral_denoise.py noise grained.png --clean original.png     # + the true noise level
-
-`evaluate` writes outputs/final_results.csv, outputs/final_summary.png and
-outputs/best_params.json (the step-6 testbench writes the same file); `denoise` uses it when it exists,
-snapping to the nearest tuned noise level (15/25/50). Interpolating between levels (a LUT) is a later improvement.
-`denoise` saves to outputs/testrunResults/<name>_denoised.<ext> (repeat runs get (2), (3), ..., nothing is overwritten)
-and appends each run to outputs/reports/<name>_report.txt; with --clean it adds PSNR/SSIM and outputs/reports/<name>_compare.png.
-Phone-size images (12 MP) take about a minute. To speed up: `--resize W H` (0 keeps the aspect ratio;
-the resized noisy/clean copies are saved too; default `--resize-method nearest` keeps the noise level, `area`
-averages it away) and `--precision 32` (~1.5x faster, same result to 0.001 grey levels; 16 is slower on a CPU).
-The clean image is rounded to the same precision so the comparison stays apples to apples.
+DnCNN weights download automatically on first use. The notebooks expect the dataset folder set in their
+first cell (`DATASET`).

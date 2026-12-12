@@ -1,0 +1,48 @@
+{
+  "gray": {
+    "15": {
+      "bilateral": [
+        1.5,
+        40
+      ],
+      "gaussian": 0.75
+    },
+    "25": {
+      "bilateral": [
+        1.5,
+        70
+      ],
+      "gaussian": 1
+    },
+    "50": {
+      "bilateral": [
+        1.5,
+        200
+      ],
+      "gaussian": 1.5
+    }
+  },
+  "color": {
+    "15": {
+      "bilateral": [
+        2,
+        20
+      ],
+      "gaussian": 0.75
+    },
+    "25": {
+      "bilateral": [
+        1.5,
+        50
+      ],
+      "gaussian": 0.75
+    },
+    "50": {
+      "bilateral": [
+        2,
+        100
+      ],
+      "gaussian": 1.5
+    }
+  }
+}

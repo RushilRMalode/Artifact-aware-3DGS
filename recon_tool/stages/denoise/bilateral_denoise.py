@@ -11,7 +11,7 @@ Two commands:
        python bilateral_denoise.py evaluate --quick    # 4 images per set, ~3 min (smoke test)
 
      Writes outputs/final_results.csv, outputs/final_summary.png and
-     outputs/best_params.json (the tuned parameters).
+     params/best_params.json (the tuned parameters).
 
   2) Denoise any image, e.g. a phone photo:
 
@@ -22,7 +22,7 @@ Two commands:
        python bilateral_denoise.py denoise grained.png --clean original.png --resize 1008 0 --precision 32   # faster
        python bilateral_denoise.py denoise photo.png --passes 2         # cascade: filter the output again
 
-     Parameters come from outputs/best_params.json (written by `evaluate` or by the
+     Parameters come from params/best_params.json (written by `evaluate` or by the
      step-6 testbench); without that file the rule of thumb found in step 6 is used.
      The result goes to outputs/testrunResults/<name>_denoised.<ext>; running the same
      image again gives <name>_denoised (2).<ext>, (3), ... so nothing is overwritten.
@@ -53,6 +53,7 @@ from metrics import psnr, ssim                                   # noqa: E402
 from noise import add_gaussian_noise                             # noqa: E402
 
 OUT = ROOT / "outputs"
+PARAMS = ROOT / "params"      # tuned parameters (committed; outputs/ is git-ignored)
 RUNS = OUT / "testrunResults"     # denoised images from the `denoise` command
 REPORTS = OUT / "reports"         # one <name>_report.txt per image (runs appended) + comparison figures
 NOISE_LEVELS = [15, 25, 50]
@@ -129,7 +130,7 @@ def evaluate(quick):
                 rows.append([test_set, sn, label, np.mean(ps), np.mean(ss), np.mean(ts)])
 
     # ---- save everything
-    (OUT / "best_params.json").write_text(json.dumps(params, indent=2))
+    (PARAMS / "best_params.json").write_text(json.dumps(params, indent=2))
     with open(OUT / "final_results.csv", "w", newline="") as f:
         w = csv.writer(f)
         w.writerow(["dataset", "noise_sigma", "method", "psnr_db", "ssim", "seconds_per_image"])
@@ -139,7 +140,7 @@ def evaluate(quick):
     print(f"\n{'dataset':8s} {'noise':>5}  {'method':28s} {'PSNR':>6} {'SSIM':>7}")
     for r in rows:
         print(f"{r[0]:8s} {r[1]:>5}  {r[2]:28s} {r[3]:6.2f} {r[4]:7.4f}")
-    print(f"\nsaved outputs/final_results.csv, outputs/final_summary.png, outputs/best_params.json"
+    print(f"\nsaved outputs/final_results.csv, outputs/final_summary.png, params/best_params.json"
           f"  (total {time.time() - t0:.0f} s{', QUICK run: numbers are not final' if quick else ''})")
 
 
@@ -186,37 +187,37 @@ def estimate_noise(img):
 def params_for(kind, noise, passes=1):
     """Pick (sigma_s, sigma_r) for this noise level (and number of cascade passes).
 
-    passes > 1: outputs/cascade_params.json (testbench step 10), tuned per pass count,
+    passes > 1: params/cascade_params.json (testbench step 10), tuned per pass count,
        nearest noise level; without it, the single-pass choice below with sigma_r halved
        (step 10 found the best 2-pass sigma_r is about half the 1-pass one).
 
-    1. outputs/lut_params.json (testbench step 9a): parameters tuned at ~10 noise levels,
+    1. params/lut_params.json (testbench step 9a): parameters tuned at ~10 noise levels,
        linearly interpolated in between (np.interp; clamped at the ends).
-    2. else outputs/best_params.json (step 6): the nearest of the tuned levels 15/25/50.
+    2. else params/best_params.json (step 6): the nearest of the tuned levels 15/25/50.
     3. else the step-6 rule of thumb.
     """
     if passes > 1:
-        cpath = OUT / "cascade_params.json"
+        cpath = PARAMS / "cascade_params.json"
         if cpath.exists():
             table = json.loads(cpath.read_text())[kind]
             k = str(min(passes, max(int(p) for p in table)))
             nearest = min(table[k], key=lambda lev: abs(int(lev) - noise))
             s, r = table[k][nearest]
-            return s, r, f"tuned for {k} passes at noise {nearest} (outputs/cascade_params.json)"
+            return s, r, f"tuned for {k} passes at noise {nearest} (params/cascade_params.json)"
         s, r, why = params_for(kind, noise, 1)
         return s, round(r / 2, 1), f"single-pass choice with sigma_r halved for the cascade; run testbench step 10 to tune [{why}]"
-    lut_path = OUT / "lut_params.json"
+    lut_path = PARAMS / "lut_params.json"
     if lut_path.exists():
         t = json.loads(lut_path.read_text())[kind]
         s = round(float(np.interp(noise, t["levels"], t["sigma_s"])), 2)
         r = round(float(np.interp(noise, t["levels"], t["sigma_r"])), 1)
-        return s, r, f"LUT, interpolated between tuned levels {t['levels'][0]}-{t['levels'][-1]} (outputs/lut_params.json)"
-    path = OUT / "best_params.json"
+        return s, r, f"LUT, interpolated between tuned levels {t['levels'][0]}-{t['levels'][-1]} (params/lut_params.json)"
+    path = PARAMS / "best_params.json"
     if path.exists():
         table = json.loads(path.read_text())[kind]
         nearest = min(table, key=lambda k: abs(int(k) - noise))
         s, r = table[nearest]["bilateral"]
-        return s, r, f"tuned params for noise {nearest} (outputs/best_params.json)"
+        return s, r, f"tuned params for noise {nearest} (params/best_params.json)"
     factor = 3.0 if kind == "gray" else 2.0
     return 1.5, round(factor * noise, 1), f"rule of thumb: sigma_r = {factor:g} x noise (run `evaluate` to tune)"
 
@@ -456,7 +457,7 @@ def report(clean_path, noisy, clean, out, kind, noise, est, s, r, why, secs, fig
 
 def gaussian_sigma_for(kind, noise):
     """Tuned Gaussian sigma_s for the nearest noise level (only used as a baseline in the report)."""
-    path = OUT / "best_params.json"
+    path = PARAMS / "best_params.json"
     if path.exists():
         table = json.loads(path.read_text())[kind]
         return table[min(table, key=lambda k: abs(int(k) - noise))]["gaussian"]

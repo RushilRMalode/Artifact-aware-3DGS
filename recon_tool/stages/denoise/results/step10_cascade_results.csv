@@ -1,0 +1,61 @@
+dataset,noise_sigma,passes,params,psnr_db,sigma_s,sigma_r
+bsd68,15,1,same params,29.556,1.5,40
+bsd68,15,2,same params,27.438,1.5,40
+bsd68,15,3,same params,26.097,1.5,40
+bsd68,15,4,same params,25.309,1.5,40
+bsd68,15,5,same params,24.775,1.5,40
+bsd68,15,6,same params,24.375,1.5,40
+bsd68,15,1,re-tuned,29.642,1,45
+bsd68,15,2,re-tuned,29.796,1,22.5
+bsd68,15,3,re-tuned,29.688,0.75,22.5
+bsd68,15,4,re-tuned,29.302,0.75,22.5
+bsd68,25,1,same params,26.987,1.5,70
+bsd68,25,2,same params,25.595,1.5,70
+bsd68,25,3,same params,24.600,1.5,70
+bsd68,25,4,same params,23.978,1.5,70
+bsd68,25,5,same params,23.532,1.5,70
+bsd68,25,6,same params,23.188,1.5,70
+bsd68,25,1,re-tuned,26.949,1.5,75
+bsd68,25,2,re-tuned,27.155,1.5,37.5
+bsd68,25,3,re-tuned,27.129,0.75,37.5
+bsd68,25,4,re-tuned,27.057,0.75,37.5
+bsd68,50,1,same params,23.866,1.5,200
+bsd68,50,2,same params,23.671,1.5,200
+bsd68,50,3,same params,23.315,1.5,200
+bsd68,50,4,same params,23.017,1.5,200
+bsd68,50,5,same params,22.768,1.5,200
+bsd68,50,6,same params,22.557,1.5,200
+bsd68,50,1,re-tuned,23.866,1.5,200
+bsd68,50,2,re-tuned,24.328,1.5,75.0
+bsd68,50,3,re-tuned,24.289,1.5,50
+bsd68,50,4,re-tuned,24.132,1.5,50
+kodak24,15,1,same params,31.622,2,20
+kodak24,15,2,same params,30.249,2,20
+kodak24,15,3,same params,28.688,2,20
+kodak24,15,4,same params,27.760,2,20
+kodak24,15,5,same params,27.145,2,20
+kodak24,15,6,same params,26.702,2,20
+kodak24,15,1,re-tuned,31.676,2,22.5
+kodak24,15,2,re-tuned,31.802,1.5,15
+kodak24,15,3,re-tuned,31.462,1,15
+kodak24,15,4,re-tuned,31.388,1,11.25
+kodak24,25,1,same params,28.517,1.5,50
+kodak24,25,2,same params,27.173,1.5,50
+kodak24,25,3,same params,26.080,1.5,50
+kodak24,25,4,same params,25.394,1.5,50
+kodak24,25,5,same params,24.917,1.5,50
+kodak24,25,6,same params,24.557,1.5,50
+kodak24,25,1,re-tuned,28.517,1.5,50
+kodak24,25,2,re-tuned,29.157,1.5,25
+kodak24,25,3,re-tuned,28.839,1,25
+kodak24,25,4,re-tuned,28.748,1,18.75
+kodak24,50,1,same params,25.029,2,100
+kodak24,50,2,same params,24.423,2,100
+kodak24,50,3,same params,23.861,2,100
+kodak24,50,4,same params,23.492,2,100
+kodak24,50,5,same params,23.211,2,100
+kodak24,50,6,same params,22.982,2,100
+kodak24,50,1,re-tuned,25.029,2,100
+kodak24,50,2,re-tuned,25.583,1.5,50
+kodak24,50,3,re-tuned,25.750,1.5,37.5
+kodak24,50,4,re-tuned,25.278,1,50

@@ -1,0 +1,22 @@
+dataset,noise_sigma,method,psnr_db,ssim,seconds_per_image
+bsd68,15,noisy,24.796,0.5901,0.0000
+bsd68,15,Gaussian (s=0.75),28.254,0.7865,0.0193
+bsd68,15,"bilateral, ours (s=1.5, r=40)",29.556,0.8261,0.0379
+bsd68,15,"bilateral, OpenCV (same params)",29.592,0.8250,0.0019
+bsd68,25,noisy,20.481,0.4161,0.0000
+bsd68,25,Gaussian (s=1),26.117,0.6904,0.0200
+bsd68,25,"bilateral, ours (s=1.5, r=70)",26.987,0.7202,0.0375
+bsd68,25,"bilateral, OpenCV (same params)",26.978,0.7153,0.0018
+bsd68,50,noisy,14.915,0.2181,0.0000
+bsd68,50,Gaussian (s=1.5),23.727,0.5562,0.0362
+bsd68,50,"bilateral, ours (s=1.5, r=200)",23.866,0.5520,0.0393
+bsd68,50,"bilateral, OpenCV (same params)",23.701,0.5381,0.0019
+kodak24,15,noisy,24.756,0.5348,0.0000
+kodak24,15,Gaussian (s=0.75),28.896,0.7707,0.1342
+kodak24,15,"bilateral, ours (s=2, r=20)",31.622,0.8392,0.4409
+kodak24,25,noisy,20.436,0.3590,0.0000
+kodak24,25,Gaussian (s=0.75),26.560,0.6304,0.1359
+kodak24,25,"bilateral, ours (s=1.5, r=50)",28.517,0.7320,0.2634
+kodak24,50,noisy,14.865,0.1788,0.0000
+kodak24,50,Gaussian (s=1.5),24.304,0.5397,0.2708
+kodak24,50,"bilateral, ours (s=2, r=100)",25.029,0.5648,0.4614

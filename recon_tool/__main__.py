@@ -96,6 +96,17 @@ def main():
     denoise.add_argument("--sigma-r", type=float, default=None)
     denoise.add_argument("--passes", type=int, default=1)
     denoise.add_argument(
+        "--bilateral-mode",
+        choices=["adaptive", "separable", "direct"],
+        default="adaptive",
+        help="adaptive: separable filter, strength follows the measured noise; "
+             "separable: tuned separable filter; direct: original 2D bilateral"
+    )
+    denoise.add_argument(
+        "--gate", action="store_true",
+        help="copy frames whose noise is at/below the sequence threshold unchanged"
+    )
+    denoise.add_argument(
         "--precision",
         type=int,
         choices=[32, 64],
@@ -243,7 +254,9 @@ def main():
             precision=args.precision,
             tile=args.tile,
             overlap=args.overlap,
-            device=args.device
+            device=args.device,
+            bilateral_mode=args.bilateral_mode,
+            gate=args.gate
         )
 
     elif args.command == "exposure":
